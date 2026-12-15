@@ -385,18 +385,7 @@ static void PaintToolbar(ToolbarState* s, HDC hdc) {
 
 static void RefreshDpi(ToolbarState* s) {
     if (!s || !s->hwnd) return;
-    s->dpi = WindowDpi(s->hwnd);
-    RecreateFont(s);
-    const HWND parent = GetParent(s->hwnd);
-    RECT prc{};
-    if (parent && GetClientRect(parent, &prc)) {
-        const int w = prc.right - prc.left;
-        const int h = Px(s->dpi, 52);
-        if (w > 0 && h > 0) {
-            SetWindowPos(s->hwnd, nullptr, 0, 0, w, h,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        }
-    }
+    SyncDpi(s);
     LayoutToolbar(s);
     InvalidateRect(s->hwnd, nullptr, FALSE);
 }
@@ -423,14 +412,12 @@ static LRESULT CALLBACK ToolbarWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
     case WM_SIZE:
         if (s && wParam != SIZE_MINIMIZED) {
-            SyncDpi(s);
-            LayoutToolbar(s);
-            InvalidateRect(hwnd, nullptr, FALSE);
+            RefreshDpi(s);
         }
         return 0;
 
     case WM_DPICHANGED_AFTERPARENT:
-        if (s) RefreshDpi(s);
+        if (s && s->dpi != WindowDpi(hwnd)) RefreshDpi(s);
         return 0;
 
     case WM_ERASEBKGND:

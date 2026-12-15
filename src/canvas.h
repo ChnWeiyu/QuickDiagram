@@ -1,6 +1,7 @@
 #pragma once
-#include "exporter.h"
+#include "renderer.h"
 #include <deque>
+#include <optional>
 
 class Canvas {
 public:
@@ -17,6 +18,7 @@ public:
     void markSaved() { saved = revision; }
 
 private:
+    std::optional<Renderer> renderer;
     struct Snapshot { Document doc; int selection; unsigned long long revision; };
     std::deque<Snapshot> undo, redo;
     unsigned long long serial=0, revision=0, saved=0;

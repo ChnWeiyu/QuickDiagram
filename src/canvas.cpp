@@ -43,7 +43,7 @@ void Canvas::replace(Document next, bool fit) {
     if (fit && (!doc.boxes.empty() || !doc.lines.empty())) {
         RECT rc{};
         GetClientRect(hwnd, &rc);
-        auto b = contentBounds(doc);
+        auto b = renderer->layout(doc).bounds;
         float w = float(rc.right), h = float(rc.bottom);
         view.scale = std::max(0.001f, std::min({view.scale, w/(b.Width+80), h/(b.Height+80)}));
         view.dx = w/2 - (b.X + b.Width/2)*view.scale;
@@ -70,8 +70,8 @@ int Canvas::lineAt(Point p) const {
     float r = 6*dpi()/view.scale;
     for (auto it=doc.lines.rbegin(); it!=doc.lines.rend(); ++it) {
         const auto& l = *it;
-        if (!l.text.empty() && labelRect(doc,l).Contains(p.x,p.y)) return l.id;
         Point a=doc.resolve(l.a), b=doc.resolve(l.b);
+        if (!l.text.empty() && renderer->labelRect(a,b,l.text).Contains(p.x,p.y)) return l.id;
         float x=b.x-a.x, y=b.y-a.y;
         float t=std::clamp(((p.x-a.x)*x+(p.y-a.y)*y)/std::max(1e-9f,x*x+y*y),0.f,1.f);
         if (distance(p,{a.x+t*x,a.y+t*y}) <= r) return l.id;
@@ -270,7 +270,7 @@ void Canvas::layoutEdit() {
     } else if (auto* l=doc.line(editing)) {
         Point a=doc.resolve(l->a), end=doc.resolve(l->b);
         center=view.screen({(a.x+end.x)/2,(a.y+end.y)/2});
-        auto r=labelRect(doc,*l);
+        auto r=renderer->labelRect(a,end,l->text);
         width=std::max(width,(r.Width+24)*view.scale);
         height=std::max(height,(r.Height+12)*view.scale);
     }
@@ -335,9 +335,7 @@ void Canvas::paint(HDC dc) {
     {
         using namespace Gdiplus;
         Graphics g(back);
-        GraphicsState savedState=g.Save();
-        drawDocument(g,doc,view,editing);
-        g.Restore(savedState);
+        renderer->drawDocument(g,renderer->layout(doc),view,editing);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         float d=dpi();
         Color blue(32,110,230);
@@ -372,6 +370,7 @@ void Canvas::paint(HDC dc) {
 }
 
 bool Canvas::create(HWND parent,HINSTANCE instance) {
+    renderer.emplace();
     WNDCLASSW wc{};
     wc.style=CS_DBLCLKS;
     wc.lpfnWndProc=dispatch;
@@ -456,6 +455,7 @@ LRESULT Canvas::handle(UINT msg,WPARAM wp,LPARAM lp) {
         if (HIWORD(wp)==EN_KILLFOCUS && reinterpret_cast<HWND>(lp)==edit) finishEdit();
         return 0;
     case WM_DESTROY:
+        renderer.reset();
         if (font) DeleteObject(font);
         return 0;
     }

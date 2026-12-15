@@ -1,4 +1,5 @@
 #include "canvas.h"
+#include "exporter.h"
 #include "toolbar.h"
 #include <commdlg.h>
 #include <algorithm>
@@ -124,9 +125,13 @@ LRESULT CALLBACK windowProc(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
         auto* r=reinterpret_cast<RECT*>(lp);
         canvas.dpiChanged(float(HIWORD(wp))/dpi);
         dpi=HIWORD(wp);
+        // WM_SIZE handles normal resizes. A DPI change can also keep the same pixel size.
+        RECT previous{};
+        GetClientRect(window,&previous);
         SetWindowPos(window,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
-        layout(window);
-        InvalidateRect(bar,nullptr,FALSE);
+        RECT current{};
+        GetClientRect(window,&current);
+        if (EqualRect(&previous,&current)) layout(window);
         return 0;
     }
     case WM_SIZE: layout(window); return 0;
