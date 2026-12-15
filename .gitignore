@@ -1,0 +1,7 @@
+/tests/
+/build/
+/out/
+/.vs/
+/CMakeUserPresets.json
+/QuickDiagram.exe
+/QuickDiagram-source.zip

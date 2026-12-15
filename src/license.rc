@@ -1,0 +1,2 @@
+// Retain the dependency's notice even when only the executable is distributed.
+NLOHMANN_JSON_LICENSE RCDATA "LICENSE.MIT"
