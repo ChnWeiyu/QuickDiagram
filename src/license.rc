@@ -1,2 +1,6 @@
-// Retain the dependency's notice even when only the executable is distributed.
+#include "resource.h"
+
+// Retain both notices even when only the executable is distributed.
+QUICKDIAGRAM_LICENSE RCDATA "LICENSE"
 NLOHMANN_JSON_LICENSE RCDATA "LICENSE.MIT"
+IDI_APPICON ICON "QuickDiagram.ico"

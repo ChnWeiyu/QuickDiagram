@@ -9,6 +9,12 @@ constexpr unsigned Left = 1, Right = 2, Top = 4, Bottom = 8;
 float distance(Point a, Point b) { return std::hypot(a.x-b.x, a.y-b.y); }
 Point mousePos(LPARAM p) { return {float(GET_X_LPARAM(p)), float(GET_Y_LPARAM(p))}; }
 int rounded(float value) { return int(std::lround(value)); }
+
+std::wstring editText(HWND edit) {
+    std::wstring text(size_t(GetWindowTextLengthW(edit))+1,L'\0');
+    text.resize(GetWindowTextW(edit,text.data(),int(text.size())));
+    return text;
+}
 }
 
 void Canvas::commit(Snapshot previous) {
@@ -68,15 +74,19 @@ int Canvas::boxAt(Point p, unsigned& sides) const {
 
 int Canvas::lineAt(Point p) const {
     float r = 6*dpi()/view.scale;
+    int stroke = 0;
     for (auto it=doc.lines.rbegin(); it!=doc.lines.rend(); ++it) {
         const auto& l = *it;
+        // All labels are painted above all strokes.
+        if (stroke && l.text.empty()) continue;
         Point a=doc.resolve(l.a), b=doc.resolve(l.b);
-        if (!l.text.empty() && renderer->labelRect(a,b,l.text).Contains(p.x,p.y)) return l.id;
+        if (!l.text.empty() && renderer->lineLabel(a,b,l.text).contains(p)) return l.id;
+        if (stroke) continue;
         float x=b.x-a.x, y=b.y-a.y;
         float t=std::clamp(((p.x-a.x)*x+(p.y-a.y)*y)/std::max(1e-9f,x*x+y*y),0.f,1.f);
-        if (distance(p,{a.x+t*x,a.y+t*y}) <= r) return l.id;
+        if (distance(p,{a.x+t*x,a.y+t*y}) <= r) stroke=l.id;
     }
-    return 0;
+    return stroke;
 }
 
 int Canvas::endAt(Point p, bool& first) const {
@@ -106,7 +116,8 @@ void Canvas::press(UINT msg, Point screen) {
     else {
         int box = boxAt(p,edges);
         int line = lineAt(p);
-        selected = edges ? box : (line ? line : box);
+        // Keep edges draggable, but let a double-click edit the visible connector.
+        selected = line && (!edges || msg==WM_LBUTTONDBLCLK) ? line : box;
         redraw();
         if (msg == WM_LBUTTONDBLCLK && selected) {
             beginEdit();
@@ -213,10 +224,18 @@ void Canvas::cancel() {
 }
 
 void Canvas::key(WPARAM vk) {
-    if (editing || action!=Action::Idle) return;
-    if (GetKeyState(VK_CONTROL)<0) {
+    if (editing) return;
+    const bool ctrl=GetKeyState(VK_CONTROL)<0;
+    const bool deleteKey=vk==VK_DELETE || vk==VK_BACK;
+    if (action!=Action::Idle) {
+        // A left press selects immediately, before the drag threshold is reached.
+        if (!deleteKey || ctrl || dragging ||
+            (action!=Action::Move && action!=Action::Resize && action!=Action::Pick)) return;
+        cancel();
+    }
+    if (ctrl) {
         if (vk=='Z' || vk=='Y') history(vk=='Y');
-    } else if (selected && vk==VK_DELETE) {
+    } else if (selected && deleteKey) {
         Snapshot old=capture();
         doc.erase(selected);
         selected=0;
@@ -250,8 +269,9 @@ std::wstring* Canvas::label(int id) {
 void Canvas::beginEdit() {
     auto* text=label(selected);
     if (!text) return;
-    editing=selected;
+    edit=doc.line(selected) ? lineEdit : boxEdit;
     SetWindowTextW(edit,text->c_str());
+    editing=selected;
     layoutEdit();
     ShowWindow(edit,SW_SHOW);
     SetFocus(edit);
@@ -261,19 +281,6 @@ void Canvas::beginEdit() {
 
 void Canvas::layoutEdit() {
     if (!editing) return;
-    Point center{};
-    float width=200*dpi(), height=62*dpi();
-    if (auto* b=doc.box(editing)) {
-        center=view.screen({b->x+b->w/2,b->y+b->h/2});
-        width=std::max(80*dpi(),(b->w-6)*view.scale);
-        height=(b->h-6)*view.scale;
-    } else if (auto* l=doc.line(editing)) {
-        Point a=doc.resolve(l->a), end=doc.resolve(l->b);
-        center=view.screen({(a.x+end.x)/2,(a.y+end.y)/2});
-        auto r=renderer->labelRect(a,end,l->text);
-        width=std::max(width,(r.Width+24)*view.scale);
-        height=std::max(height,(r.Height+12)*view.scale);
-    }
     int size=rounded(std::max(12*dpi(),FontSize*view.scale));
     HFONT next=CreateFontW(-size,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
                            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,
@@ -281,6 +288,15 @@ void Canvas::layoutEdit() {
     SendMessageW(edit,WM_SETFONT,reinterpret_cast<WPARAM>(next),FALSE);
     if (font) DeleteObject(font);
     font=next;
+    if (auto* line=doc.line(editing)) {
+        layoutLineEdit(*line);
+        return;
+    }
+    auto* b=doc.box(editing);
+    if (!b) return;
+    Point center=view.screen({b->x+b->w/2,b->y+b->h/2});
+    float width=std::max(80*dpi(),(b->w-6)*view.scale);
+    float height=(b->h-6)*view.scale;
     RECT rc{};
     GetClientRect(hwnd,&rc);
     int w=std::min(rounded(width),int(rc.right)), h=std::min(std::max(rounded(height),size*2+6),int(rc.bottom));
@@ -289,19 +305,80 @@ void Canvas::layoutEdit() {
     MoveWindow(edit,x,y,w,h,TRUE);
 }
 
+void Canvas::layoutLineEdit(const Line& line) {
+    RECT rc{};
+    GetClientRect(hwnd,&rc);
+    if (!rc.right || !rc.bottom) return;
+    const float d=dpi();
+    const auto text=editText(edit);
+    HDC dc=GetDC(edit);
+    auto old=SelectObject(dc,font);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc,&tm);
+    RECT measured{};
+    DrawTextW(dc,text.c_str(),int(text.size()),&measured,
+              DT_CALCRECT|DT_NOPREFIX|DT_EXPANDTABS);
+    SelectObject(dc,old);
+    ReleaseDC(edit,dc);
+    const auto margins=SendMessageW(edit,EM_GETMARGINS,0,0);
+    const int pad=LOWORD(margins)+HIWORD(margins)+rounded(10*d);
+    const int cap=std::min(int(rc.right),std::max(rounded(360*d),int(tm.tmHeight)*12));
+    const int w=std::min(cap,std::max(rounded(52*d),int(measured.right)+pad));
+    // Let EDIT count soft wraps and empty lines using its actual formatting width.
+    RECT current{};
+    GetWindowRect(edit,&current);
+    if (current.right-current.left!=w)
+        SetWindowPos(edit,nullptr,0,0,w,std::max(current.bottom-current.top,tm.tmHeight),
+                     SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW);
+    const int rows=std::clamp(int(SendMessageW(edit,EM_GETLINECOUNT,0,0)),1,8);
+    const int h=std::min(int(rc.bottom),int(tm.tmHeight)*rows+rounded(4*d));
+    Point a=view.screen(doc.resolve(line.a)), b=view.screen(doc.resolve(line.b));
+    const Point u=LineLabel::direction(a,b);
+    // Project the horizontal editor onto the line normal so its nearest corner clears the stroke.
+    const float offset=(std::abs(u.y)*w+u.x*h)/2+4*d;
+    const int x=std::clamp(rounded((a.x+b.x-w)/2+u.y*offset),0,int(rc.right)-w);
+    const int y=std::clamp(rounded((a.y+b.y-h)/2-u.x*offset),0,int(rc.bottom)-h);
+    MoveWindow(edit,x,y,w,h,FALSE);
+    redraw();
+}
+
 void Canvas::finishEdit() {
     if (!editing) return;
     auto* text=label(std::exchange(editing,0));
-    std::wstring next(size_t(GetWindowTextLengthW(edit))+1,L'\0');
-    next.resize(GetWindowTextW(edit,next.data(),int(next.size())));
+    auto next=editText(edit);
     if (GetFocus()==edit) SetFocus(hwnd);
     ShowWindow(edit,SW_HIDE);
+    SendMessageW(edit,WM_SETFONT,0,FALSE);
+    edit=nullptr;
+    if (editBackground) DeleteObject(std::exchange(editBackground,nullptr));
     if (text && *text!=next) {
         Snapshot old=capture();
         *text=std::move(next);
         commit(std::move(old));
     }
     redraw();
+}
+
+// A native EDIT needs an erasing brush for selections, IME composition and deletes.
+// Give it the exact canvas pixels beneath it, including the grid and other shapes.
+void Canvas::updateEditBackground(HDC back) {
+    RECT r{};
+    GetClientRect(edit,&r);
+    if (!r.right || !r.bottom) return;
+    POINT origin{};
+    MapWindowPoints(edit,hwnd,&origin,1);
+    HDC dc=CreateCompatibleDC(back);
+    HBITMAP tile=CreateCompatibleBitmap(back,r.right,r.bottom);
+    if (dc && tile) {
+        auto old=SelectObject(dc,tile);
+        BitBlt(dc,0,0,r.right,r.bottom,back,origin.x,origin.y,SRCCOPY);
+        SelectObject(dc,old);
+        if (editBackground) DeleteObject(editBackground);
+        editBackground=CreatePatternBrush(tile);
+        InvalidateRect(edit,nullptr,TRUE);
+    }
+    if (tile) DeleteObject(tile);
+    if (dc) DeleteDC(dc);
 }
 
 void Canvas::paint(HDC dc) {
@@ -353,6 +430,13 @@ void Canvas::paint(HDC dc) {
             }
         }
         if (auto* l=doc.line(selected)) {
+            if (editing==l->id && !GetWindowTextLengthW(edit)) {
+                RECT r{};
+                GetWindowRect(edit,&r);
+                MapWindowPoints(nullptr,hwnd,reinterpret_cast<POINT*>(&r),2);
+                Pen hint(Color(85,145,225),d);
+                g.DrawLine(&hint,int(r.left),int(r.bottom),int(r.right),int(r.bottom));
+            }
             for (End e : {l->a,l->b}) {
                 ::Point p=view.screen(doc.resolve(e));
                 bool snap=action==Action::Connect && dragging && e.box;
@@ -363,6 +447,7 @@ void Canvas::paint(HDC dc) {
             }
         }
     }
+    if (editing && edit==lineEdit) updateEditBackground(back);
     BitBlt(dc,0,0,w,h,back,0,0,SRCCOPY);
     SelectObject(back,old);
     DeleteDC(back);
@@ -382,11 +467,15 @@ bool Canvas::create(HWND parent,HINSTANCE instance) {
                        0,0,0,0,parent,nullptr,instance,this);
     if (!hwnd) return false;
     view.scale=dpi();
-    edit=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_BORDER|ES_MULTILINE|ES_AUTOVSCROLL|
-                       ES_CENTER|ES_WANTRETURN,0,0,0,0,hwnd,nullptr,instance,nullptr);
-    if (!edit) return false;
-    SendMessageW(edit,EM_SETLIMITTEXT,0,0);
-    return true;
+    auto makeEdit=[&](DWORD style) {
+        HWND input=CreateWindowW(L"EDIT",L"",WS_CHILD|ES_MULTILINE|ES_AUTOVSCROLL|
+                                 ES_CENTER|ES_WANTRETURN|style,0,0,0,0,hwnd,nullptr,instance,nullptr);
+        if (input) SendMessageW(input,EM_SETLIMITTEXT,0,0);
+        return input;
+    };
+    boxEdit=makeEdit(WS_BORDER);
+    lineEdit=makeEdit(0);
+    return boxEdit && lineEdit;
 }
 
 void Canvas::dpiChanged(float ratio) {
@@ -451,10 +540,30 @@ LRESULT Canvas::handle(UINT msg,WPARAM wp,LPARAM lp) {
         }
         break;
     case WM_KEYDOWN: key(wp); return 0;
+    case WM_CTLCOLOREDIT:
+        if (lineEdit && reinterpret_cast<HWND>(lp)==lineEdit) {
+            auto dc=reinterpret_cast<HDC>(wp);
+            // EDIT normally aligns a pattern with its parent. Our tile already
+            // starts at the control's own origin, including when printing.
+            POINT origin{};
+            GetViewportOrgEx(dc,&origin);
+            SetBrushOrgEx(dc,origin.x,origin.y,nullptr);
+            SetBkMode(dc,TRANSPARENT);
+            SetTextColor(dc,RGB(35,52,75));
+            if (editBackground) return reinterpret_cast<LRESULT>(editBackground);
+            return reinterpret_cast<LRESULT>(GetStockObject(WHITE_BRUSH));
+        }
+        break;
     case WM_COMMAND:
-        if (HIWORD(wp)==EN_KILLFOCUS && reinterpret_cast<HWND>(lp)==edit) finishEdit();
+        if (edit && reinterpret_cast<HWND>(lp)==edit) {
+            if (HIWORD(wp)==EN_KILLFOCUS) finishEdit();
+            if (HIWORD(wp)==EN_CHANGE && editing && edit==lineEdit) {
+                if (auto* line=doc.line(editing)) layoutLineEdit(*line);
+            }
+        }
         return 0;
     case WM_DESTROY:
+        if (editBackground) DeleteObject(editBackground);
         renderer.reset();
         if (font) DeleteObject(font);
         return 0;

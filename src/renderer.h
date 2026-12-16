@@ -10,11 +10,20 @@ struct View {
 };
 constexpr float FontSize=16;
 
+struct LineLabel {
+    static Point direction(Point a, Point b);
+    Point center;
+    Point axis{1,0};  // Unit vector along the text baseline.
+    Gdiplus::RectF local;  // Centered at the origin before rotation.
+    Gdiplus::RectF bounds() const;
+    bool contains(Point p) const;
+};
+
 // A layout borrows the document only for the current paint or export.
 struct PlacedLine {
     const Line& line;
     Point a, b;
-    Gdiplus::RectF label;
+    LineLabel label;
 };
 struct DiagramLayout {
     const std::vector<Box>& boxes;
@@ -25,7 +34,7 @@ struct DiagramLayout {
 class Renderer {
 public:
     Renderer();
-    Gdiplus::RectF labelRect(Point a, Point b, const std::wstring& text) const;
+    LineLabel lineLabel(Point a, Point b, const std::wstring& text) const;
     DiagramLayout layout(const Document& doc) const;
     void drawDocument(Gdiplus::Graphics& g, const DiagramLayout& layout, View view, int editingId=0) const;
 

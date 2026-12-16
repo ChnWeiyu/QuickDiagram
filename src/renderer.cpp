@@ -8,6 +8,7 @@ constexpr float StrokeWidth = 1.7f;
 constexpr float BoxTextPad = 4.0f;
 constexpr float LabelPadX = 4.0f;
 constexpr float LabelPadY = 2.0f;
+constexpr float LabelGap = 4.0f;
 constexpr float ArrowLength = 8.0f;
 constexpr float ArrowHalfWidthRatio = 0.42f;
 
@@ -63,14 +64,39 @@ Renderer::Renderer() : font(makeDocumentFont()) {
     labelFormat.SetFormatFlags(labelFormat.GetFormatFlags() | StringFormatFlagsNoWrap);
 }
 
-Gdiplus::RectF Renderer::labelRect(Point a, Point b, const std::wstring& text) const {
-    const float midX = (a.x+b.x)/2, midY = (a.y+b.y)/2;
+Gdiplus::RectF LineLabel::bounds() const {
+    const float c=std::abs(axis.x), s=std::abs(axis.y);
+    const float w=c*local.Width+s*local.Height, h=s*local.Width+c*local.Height;
+    return {center.x-w/2,center.y-h/2,w,h};
+}
+
+bool LineLabel::contains(Point p) const {
+    const float x=p.x-center.x, y=p.y-center.y;
+    return local.Contains(x*axis.x+y*axis.y, y*axis.x-x*axis.y);
+}
+
+Point LineLabel::direction(Point a, Point b) {
+    // Read left to right (top to bottom for verticals) whichever end was drawn first.
+    if (a.x>b.x || (a.x==b.x && a.y>b.y)) std::swap(a,b);
+    const float dx=b.x-a.x, dy=b.y-a.y, length=std::hypot(dx,dy);
+    return length>0 ? Point{dx/length,dy/length} : Point{1,0};
+}
+
+LineLabel Renderer::lineLabel(Point a, Point b, const std::wstring& text) const {
+    LineLabel label;
+    label.center = {(a.x+b.x)/2,(a.y+b.y)/2};
     Gdiplus::RectF size{};
     if (text.empty() || metrics.MeasureString(text.c_str(), int(text.size()), &font,
             Gdiplus::PointF(0,0), &labelFormat, &size) != Gdiplus::Ok)
-        return {midX,midY,0,0};
-    float w = size.Width + 2*LabelPadX, h = size.Height + 2*LabelPadY;
-    return {midX-w/2,midY-h/2,w,h};
+        return label;
+    label.axis=LineLabel::direction(a,b);
+    const float w = size.Width + 2*LabelPadX, h = size.Height + 2*LabelPadY;
+    // Offset along the upward normal, keeping the entire block clear of the line.
+    const float offset=h/2+LabelGap;
+    label.center.x+=label.axis.y*offset;
+    label.center.y-=label.axis.x*offset;
+    label.local={-w/2,-h/2,w,h};
+    return label;
 }
 
 DiagramLayout Renderer::layout(const Document& doc) const {
@@ -98,10 +124,11 @@ DiagramLayout Renderer::layout(const Document& doc) const {
         Point a=doc.resolve(line.a), b=doc.resolve(line.b);
         include(a.x,a.y);
         include(b.x,b.y);
-        auto label = labelRect(a,b,line.text);
+        auto label = lineLabel(a,b,line.text);
         if (!line.text.empty()) {
-            include(label.X,label.Y);
-            include(label.GetRight(),label.GetBottom());
+            auto bounds=label.bounds();
+            include(bounds.X,bounds.Y);
+            include(bounds.GetRight(),bounds.GetBottom());
         }
         result.lines.push_back({line,a,b,label});
     }
@@ -169,14 +196,19 @@ void Renderer::drawDocument(Gdiplus::Graphics& g, const DiagramLayout& layout, V
     // Paint labels last so other connectors cannot cross their text.
     for (const auto& item : layout.lines) {
         const auto& line=item.line;
-        if (line.id==editingId || line.text.empty() || item.label.IsEmptyArea()) continue;
-        g.FillRectangle(&white,item.label);
+        const auto& label=item.label;
+        if (line.id==editingId || line.text.empty() || label.local.IsEmptyArea()) continue;
+        const auto saved=g.Save();
+        const auto u=label.axis;
+        Matrix placement(u.x,u.y,-u.y,u.x,label.center.x,label.center.y);
+        g.MultiplyTransform(&placement);
+        g.FillRectangle(&white,label.local);
         // A point origin leaves labels unwrapped. Reuse the measured block width.
         bool indent=hasIndent(line.text);
-        PointF origin(item.label.X+(indent ? LabelPadX : item.label.Width/2),
-                      item.label.Y+item.label.Height/2);
+        PointF origin(indent ? label.local.X+LabelPadX : 0.f,0.f);
         g.DrawString(line.text.c_str(),int(line.text.size()),&font,origin,
                      indent ? &indentFormat : &labelFormat,&ink);
+        g.Restore(saved);
     }
     g.Restore(state);
 }

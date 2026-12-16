@@ -26,11 +26,14 @@ private:
     void commit(Snapshot previous);
     void history(bool forward);
 
-    HWND edit = nullptr;
+    HWND boxEdit = nullptr, lineEdit = nullptr, edit = nullptr;
     HFONT font = nullptr;
+    HBRUSH editBackground = nullptr;
     int editing = 0;
     void beginEdit();
     void layoutEdit();
+    void layoutLineEdit(const Line& line);
+    void updateEditBackground(HDC back);
     std::wstring* label(int id);
 
     enum class Action { Idle, Create, Move, Resize, Connect, Pan, Pick };

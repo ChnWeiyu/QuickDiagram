@@ -1,6 +1,7 @@
 #include "canvas.h"
 #include "exporter.h"
 #include "toolbar.h"
+#include "resource.h"
 #include <commdlg.h>
 #include <algorithm>
 
@@ -153,12 +154,23 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
     Gdiplus::GdiplusStartupInput input;
     ULONG_PTR token=0;
     if (Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) return 1;
-    WNDCLASSW wc{};
+    HICON icon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_APPICON),IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON),GetSystemMetrics(SM_CYICON),LR_DEFAULTCOLOR));
+    HICON smallIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_APPICON),IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_DEFAULTCOLOR));
+    WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc=windowProc;
     wc.hInstance=instance;
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    wc.hIcon=icon;
+    wc.hIconSm=smallIcon;
     wc.lpszClassName=L"QuickDiagram";
-    RegisterClassW(&wc);
+    if (!RegisterClassExW(&wc)) {
+        DestroyIcon(icon);
+        DestroyIcon(smallIcon);
+        Gdiplus::GdiplusShutdown(token);
+        return 1;
+    }
     RECT area{};
     SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0);
     int w=std::min(int(area.right-area.left),MulDiv(1100,GetDpiForSystem(),96));
@@ -175,6 +187,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
             DispatchMessageW(&m);
         }
     }
+    UnregisterClassW(wc.lpszClassName,instance);
+    DestroyIcon(icon);
+    DestroyIcon(smallIcon);
     Gdiplus::GdiplusShutdown(token);
     return window ? 0 : 1;
 }
