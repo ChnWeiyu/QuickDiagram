@@ -8,8 +8,19 @@
 namespace {
 Canvas canvas;
 HWND bar;
+HWND prompt;
+constexpr int ExitApp=200;
+int pending=0;
 UINT dpi=96;
 std::wstring project;
+
+void centerPrompt(HWND window) {
+    RECT area{}, box{};
+    GetClientRect(window,&area);
+    GetWindowRect(prompt,&box);
+    SetWindowPos(prompt,HWND_TOP,(area.right-(box.right-box.left))/2,
+                 (area.bottom-(box.bottom-box.top))/2,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+}
 
 void layout(HWND window) {
     if (!bar || !canvas.hwnd) return;
@@ -18,6 +29,7 @@ void layout(HWND window) {
     int top=toolbarHeight(window);
     MoveWindow(bar,0,0,r.right,top,TRUE);
     MoveWindow(canvas.hwnd,0,top,r.right,std::max(0,int(r.bottom)-top),TRUE);
+    if (pending) centerPrompt(window);
 }
 
 std::wstring choose(HWND window, bool open, bool png=false) {
@@ -58,25 +70,16 @@ bool save(HWND window) {
     return true;
 }
 
-bool canLeave(HWND window) {
-    if (!canvas.dirty()) return true;
-    int result=MessageBoxW(window,L"是否保存对当前图的更改？",L"QuickDiagram",
-                           MB_YESNOCANCEL|MB_ICONQUESTION);
-    return result==IDNO || (result==IDYES && save(window));
-}
-
-void command(HWND window, int id) {
-    canvas.finishEdit();
-    SetFocus(canvas.hwnd);
+void execute(HWND window, int id) {
     switch(id) {
+    case ExitApp:
+        DestroyWindow(window);
+        return;
     case NewFile:
-        if (canLeave(window)) {
-            canvas.replace({},false);
-            setProject(window,{});
-        }
+        canvas.replace({},false);
+        setProject(window,{});
         break;
     case OpenProject: {
-        if (!canLeave(window)) break;
         auto path=choose(window,true);
         if (path.empty()) break;
         Document doc;
@@ -107,6 +110,49 @@ void command(HWND window, int id) {
     SetFocus(canvas.hwnd);
 }
 
+INT_PTR CALLBACK promptProc(HWND dialog,UINT msg,WPARAM wp,LPARAM) {
+    if (msg==WM_CLOSE) return TRUE;
+    if (msg!=WM_COMMAND || HIWORD(wp)!=BN_CLICKED || !pending) return FALSE;
+    const int answer=LOWORD(wp);
+    if (answer!=IDYES && answer!=IDNO && answer!=IDCANCEL) return FALSE;
+    HWND window=GetParent(dialog);
+    if (!IsWindowEnabled(window)) return TRUE;
+    const int id=pending;
+    pending=0;
+    ShowWindow(dialog,SW_HIDE);
+    EnableWindow(bar,TRUE);
+    EnableWindow(canvas.hwnd,TRUE);
+    SetFocus(canvas.hwnd);
+    if (answer==IDNO || (answer==IDYES && save(window))) execute(window,id);
+    return TRUE;
+}
+
+void command(HWND window, int id) {
+    if (!IsWindowEnabled(window)) return;
+    if (pending) {
+        SetFocus(GetDlgItem(prompt,IDYES));
+        return;
+    }
+    SendMessageW(canvas.hwnd,WM_CANCELMODE,0,0);
+    canvas.finishEdit();
+    SetFocus(canvas.hwnd);
+    if (canvas.dirty() && (id==ExitApp || id==NewFile || id==OpenProject)) {
+        // Keep the decision inside the editor, independent of top-level popup dismissal.
+        pending=id;
+        SetDlgItemTextW(prompt,IDC_SAVE_QUESTION,
+            id==ExitApp ? L"退出前，是否保存对当前图的更改？" :
+            id==NewFile ? L"新建前，是否保存对当前图的更改？" :
+                          L"打开其他工程前，是否保存当前图？");
+        EnableWindow(bar,FALSE);
+        EnableWindow(canvas.hwnd,FALSE);
+        centerPrompt(window);
+        ShowWindow(prompt,SW_SHOW);
+        SetFocus(GetDlgItem(prompt,IDYES));
+        return;
+    }
+    execute(window,id);
+}
+
 LRESULT CALLBACK windowProc(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
@@ -114,6 +160,8 @@ LRESULT CALLBACK windowProc(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
         dpi=GetDpiForWindow(window);
         bar=createToolbar(window,instance);
         if (!bar || !canvas.create(window,instance)) return -1;
+        prompt=CreateDialogW(instance,MAKEINTRESOURCEW(IDD_CONFIRM_SAVE),window,promptProc);
+        if (!prompt) return -1;
         layout(window);
         return 0;
     }
@@ -136,13 +184,11 @@ LRESULT CALLBACK windowProc(HWND window,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     case WM_SIZE: layout(window); return 0;
-    case WM_SETFOCUS: if (canvas.hwnd) SetFocus(canvas.hwnd); return 0;
-    case WM_COMMAND: command(window,LOWORD(wp)); return 0;
-    case WM_CLOSE:
-        SendMessageW(canvas.hwnd,WM_CANCELMODE,0,0);
-        canvas.finishEdit();
-        if (canLeave(window)) DestroyWindow(window);
+    case WM_SETFOCUS:
+        if (canvas.hwnd) SetFocus(pending ? GetDlgItem(prompt,IDYES) : canvas.hwnd);
         return 0;
+    case WM_COMMAND: command(window,LOWORD(wp)); return 0;
+    case WM_CLOSE: command(window,ExitApp); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(window,msg,wp,lp);
@@ -183,6 +229,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
         UpdateWindow(window);
         MSG m{};
         while (GetMessageW(&m,nullptr,0,0)>0) {
+            if (pending && IsDialogMessageW(prompt,&m)) continue;
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }

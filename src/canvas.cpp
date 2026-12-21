@@ -473,7 +473,7 @@ bool Canvas::create(HWND parent,HINSTANCE instance) {
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     wc.lpszClassName=L"QuickDiagramCanvas";
     RegisterClassW(&wc);
-    hwnd=CreateWindowW(wc.lpszClassName,nullptr,WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN,
+    hwnd=CreateWindowW(wc.lpszClassName,nullptr,WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
                        0,0,0,0,parent,nullptr,instance,this);
     if (!hwnd) return false;
     view.scale=dpi();

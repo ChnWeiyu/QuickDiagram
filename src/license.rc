@@ -1,6 +1,18 @@
 #include "resource.h"
+#include <winres.h>
+#pragma code_page(65001)
 
 // Retain both notices even when only the executable is distributed.
 QUICKDIAGRAM_LICENSE RCDATA "LICENSE"
 NLOHMANN_JSON_LICENSE RCDATA "LICENSE.MIT"
 IDI_APPICON ICON "QuickDiagram.ico"
+
+IDD_CONFIRM_SAVE DIALOGEX 0, 0, 210, 72
+STYLE WS_CHILD | WS_BORDER | WS_CLIPSIBLINGS | DS_SETFONT
+FONT 10, "Microsoft YaHei UI"
+BEGIN
+    LTEXT "", IDC_SAVE_QUESTION, 14, 13, 182, 16
+    DEFPUSHBUTTON "保存", IDYES, 14, 39, 56, 20
+    PUSHBUTTON "不保存", IDNO, 77, 39, 56, 20
+    PUSHBUTTON "取消", IDCANCEL, 140, 39, 56, 20
+END
