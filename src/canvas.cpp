@@ -281,19 +281,29 @@ void Canvas::beginEdit() {
 
 void Canvas::layoutEdit() {
     if (!editing) return;
-    int size=rounded(std::max(12*dpi(),FontSize*view.scale));
-    HFONT next=CreateFontW(-size,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
-                           OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,
-                           DEFAULT_PITCH,L"Microsoft YaHei UI");
-    SendMessageW(edit,WM_SETFONT,reinterpret_cast<WPARAM>(next),FALSE);
-    if (font) DeleteObject(font);
-    font=next;
-    if (auto* line=doc.line(editing)) {
-        layoutLineEdit(*line);
+    const auto text=editText(edit);
+    const auto* b=doc.box(editing);
+    const auto* line=b ? nullptr : doc.line(editing);
+    if (!b && !line) return;
+    const int pixels=b ? renderer->boxFontSize(*b,text)
+                       : renderer->lineLabel(doc.resolve(line->a),doc.resolve(line->b),text).fontSize;
+    // Preserve the document size at 100%, even for a dense 10 or 11 px caption.
+    const int size=rounded(std::max(std::min(pixels,12)*dpi(),pixels*view.scale));
+    if (size!=editFontSize) {
+        HFONT next=CreateFontW(-size,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+                               OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,
+                               DEFAULT_PITCH,L"Microsoft YaHei");
+        if (!next) return;
+        editFontSize=size;
+        SendMessageW(edit,WM_SETFONT,reinterpret_cast<WPARAM>(next),FALSE);
+        if (font) DeleteObject(font);
+        font=next;
+        InvalidateRect(edit,nullptr,TRUE);
+    }
+    if (line) {
+        layoutLineEdit(*line,text);
         return;
     }
-    auto* b=doc.box(editing);
-    if (!b) return;
     Point center=view.screen({b->x+b->w/2,b->y+b->h/2});
     float width=std::max(80*dpi(),(b->w-6)*view.scale);
     float height=(b->h-6)*view.scale;
@@ -305,12 +315,11 @@ void Canvas::layoutEdit() {
     MoveWindow(edit,x,y,w,h,TRUE);
 }
 
-void Canvas::layoutLineEdit(const Line& line) {
+void Canvas::layoutLineEdit(const Line& line, const std::wstring& text) {
     RECT rc{};
     GetClientRect(hwnd,&rc);
     if (!rc.right || !rc.bottom) return;
     const float d=dpi();
-    const auto text=editText(edit);
     HDC dc=GetDC(edit);
     auto old=SelectObject(dc,font);
     TEXTMETRICW tm{};
@@ -349,6 +358,7 @@ void Canvas::finishEdit() {
     if (GetFocus()==edit) SetFocus(hwnd);
     ShowWindow(edit,SW_HIDE);
     SendMessageW(edit,WM_SETFONT,0,FALSE);
+    editFontSize=0;
     edit=nullptr;
     if (editBackground) DeleteObject(std::exchange(editBackground,nullptr));
     if (text && *text!=next) {
@@ -557,9 +567,7 @@ LRESULT Canvas::handle(UINT msg,WPARAM wp,LPARAM lp) {
     case WM_COMMAND:
         if (edit && reinterpret_cast<HWND>(lp)==edit) {
             if (HIWORD(wp)==EN_KILLFOCUS) finishEdit();
-            if (HIWORD(wp)==EN_CHANGE && editing && edit==lineEdit) {
-                if (auto* line=doc.line(editing)) layoutLineEdit(*line);
-            }
+            if (HIWORD(wp)==EN_CHANGE) layoutEdit();
         }
         return 0;
     case WM_DESTROY:

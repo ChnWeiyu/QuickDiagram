@@ -12,13 +12,26 @@ constexpr float LabelGap = 4.0f;
 constexpr float ArrowLength = 8.0f;
 constexpr float ArrowHalfWidthRatio = 0.42f;
 
-Gdiplus::Font makeDocumentFont() {
-    Gdiplus::FontFamily yaHei(L"Microsoft YaHei");
-    if (yaHei.GetLastStatus() == Gdiplus::Ok && yaHei.IsAvailable()) {
-        return Gdiplus::Font(L"Microsoft YaHei", FontSize, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+// A trailing Enter is provisional. Spaces, including on an otherwise blank
+// line, are intentional input. Leave the stored text and caret untouched.
+int contentLength(const std::wstring& text) {
+    return int(text.find_last_not_of(L"\r\n") + 1);
+}
+
+bool isSpace(wchar_t c) {
+    return c==L' ' || c==L'\t' || c==L'\u3000';
+}
+
+template<class Fits>
+int fitSize(int base, Fits fits) {
+    if (fits(base)) return base;
+    int low=10, high=base-1;
+    while (low<high) {
+        const int mid=(low+high+1)/2;
+        if (fits(mid)) low=mid;
+        else high=mid-1;
     }
-    return Gdiplus::Font(Gdiplus::FontFamily::GenericSansSerif(), FontSize,
-                         Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    return low;
 }
 
 void fillArrow(Gdiplus::Graphics& g, const Gdiplus::Brush& brush,
@@ -41,19 +54,18 @@ void fillArrow(Gdiplus::Graphics& g, const Gdiplus::Brush& brush,
 bool hasIndent(const std::wstring& text) {
     bool start = true;
     for (wchar_t c : text) {
-        if (start && (c == L' ' || c == L'\t' || c == L'\u3000')) return true;
+        if (start && isSpace(c)) return true;
         start = c == L'\r' || c == L'\n';
     }
     return false;
 }
 } // namespace
 
-Renderer::Renderer() : font(makeDocumentFont()) {
+Renderer::Renderer() {
     using namespace Gdiplus;
     metrics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-    const float tabWidth = 2 * FontSize;
-    for (auto* format : {&textFormat, &indentFormat, &labelFormat}) {
-        // Counting trailing spaces also gives line breaks width in GDI+.
+    const float tabWidth = 32;
+    for (auto* format : {&textFormat, &indentFormat, &labelFormat, &spaceFormat}) {
         format->SetFormatFlags(StringFormatFlagsNoClip);
         format->SetTabStops(0, 1, &tabWidth);
         format->SetTrimming(StringTrimmingNone);
@@ -62,6 +74,36 @@ Renderer::Renderer() : font(makeDocumentFont()) {
     }
     indentFormat.SetAlignment(StringAlignmentNear);
     labelFormat.SetFormatFlags(labelFormat.GetFormatFlags() | StringFormatFlagsNoWrap);
+    // Use only for sizing. In DrawString this flag also gives CR/LF visible width.
+    spaceFormat.SetFormatFlags(spaceFormat.GetFormatFlags() | StringFormatFlagsMeasureTrailingSpaces);
+}
+
+const Gdiplus::Font& Renderer::fontAt(int size) const {
+    auto& font=fonts[size];
+    if (!font) {
+        const auto* family=yaHei.IsAvailable() ? &yaHei : Gdiplus::FontFamily::GenericSansSerif();
+        font.emplace(family,float(size),Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
+    }
+    return *font;
+}
+
+int Renderer::boxFontSize(const Box& box, const std::wstring& text) const {
+    // Both dimensions constrain a caption. A 300 x 114 box starts at 24 px.
+    const int base=std::min(MaxFontSize,12+int(std::round(std::min(box.w/25,box.h/9.5f))));
+    const int count=contentLength(text);
+    if (!count) return base;
+    const float width=std::max(1.f,box.w-2*BoxTextPad);
+    const auto& format=isSpace(text[count-1]) ? spaceFormat : textFormat;
+    return fitSize(base,[&](int size) {
+        // Measure with unlimited height so a clipped last row cannot look like a fit.
+        Gdiplus::RectF bounds;
+        int fitted=0, rows=0;
+        if (metrics.MeasureString(text.c_str(),count,&fontAt(size),{0,0,width,0},
+                &format,&bounds,&fitted,&rows)!=Gdiplus::Ok || fitted<count) return false;
+        // Each extra row reduces the target size, including soft wraps.
+        if (rows>1 && size>base/std::sqrt(1+0.4f*(rows-1))) return false;
+        return bounds.Width<=width && bounds.Height<=box.h-2*BoxTextPad;
+    });
 }
 
 Gdiplus::RectF LineLabel::bounds() const {
@@ -85,10 +127,21 @@ Point LineLabel::direction(Point a, Point b) {
 LineLabel Renderer::lineLabel(Point a, Point b, const std::wstring& text) const {
     LineLabel label;
     label.center = {(a.x+b.x)/2,(a.y+b.y)/2};
+    const float length=std::hypot(b.x-a.x,b.y-a.y);
+    const int base=std::min(28,12+int(std::round(length/32)));
+    const int count=contentLength(text);
+    label.fontSize=base;
+    if (!count) return label;
     Gdiplus::RectF size{};
-    if (text.empty() || metrics.MeasureString(text.c_str(), int(text.size()), &font,
-            Gdiplus::PointF(0,0), &labelFormat, &size) != Gdiplus::Ok)
-        return label;
+    const auto& format=isSpace(text[count-1]) ? spaceFormat : labelFormat;
+    auto measure=[&](int px) {
+        return metrics.MeasureString(text.c_str(),count,&fontAt(px),
+               Gdiplus::PointF(0,0),&format,&size)==Gdiplus::Ok;
+    };
+    label.fontSize=fitSize(base,[&](int px) {
+        return measure(px) && size.Width+2*LabelPadX<=length;
+    });
+    if (label.fontSize!=base && !measure(label.fontSize)) return label;
     label.axis=LineLabel::direction(a,b);
     const float w = size.Width + 2*LabelPadX, h = size.Height + 2*LabelPadY;
     // Offset along the upward normal, keeping the entire block clear of the line.
@@ -125,7 +178,7 @@ DiagramLayout Renderer::layout(const Document& doc) const {
         include(a.x,a.y);
         include(b.x,b.y);
         auto label = lineLabel(a,b,line.text);
-        if (!line.text.empty()) {
+        if (!label.local.IsEmptyArea()) {
             auto bounds=label.bounds();
             include(bounds.X,bounds.Y);
             include(bounds.GetRight(),bounds.GetBottom());
@@ -139,7 +192,9 @@ void Renderer::drawBoxText(Gdiplus::Graphics& g, const Box& box, const Gdiplus::
     using namespace Gdiplus;
     RectF area(box.x+BoxTextPad,box.y,std::max(1.f,box.w-2*BoxTextPad),box.h);
     const auto& text = box.text;
-    const int count = int(text.size());
+    const int count = contentLength(text);
+    if (!count) return;
+    const auto& font=fontAt(boxFontSize(box,text));
     // Native word wrapping consumes the original UTF-16 buffer, including spaces.
     const bool indent = hasIndent(text);
     const auto& format = indent ? indentFormat : textFormat;
@@ -206,7 +261,7 @@ void Renderer::drawDocument(Gdiplus::Graphics& g, const DiagramLayout& layout, V
         // A point origin leaves labels unwrapped. Reuse the measured block width.
         bool indent=hasIndent(line.text);
         PointF origin(indent ? label.local.X+LabelPadX : 0.f,0.f);
-        g.DrawString(line.text.c_str(),int(line.text.size()),&font,origin,
+        g.DrawString(line.text.c_str(),contentLength(line.text),&fontAt(label.fontSize),origin,
                      indent ? &indentFormat : &labelFormat,&ink);
         g.Restore(saved);
     }
